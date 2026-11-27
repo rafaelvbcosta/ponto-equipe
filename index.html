@@ -194,6 +194,7 @@ details ul{margin:8px 0 0;padding-left:18px;font-size:12.5px;color:var(--muted);
       <div class="clock num" id="h-clock">--:--</div>
       <button class="btn-punch" id="btn-punch">Registrar entrada<span class="sub">&nbsp;</span></button>
       <div class="gps" id="h-gps"></div>
+      <div class="banner info" id="h-fila" hidden style="margin:10px 0 0;text-align:left"></div>
     </div>
     <div class="card" id="h-extra" hidden style="border-color:var(--warn)"></div>
     <div class="card" id="h-lemb" hidden></div>
@@ -445,6 +446,9 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt
 const validT = t => /^\d{2}:\d{2}$/.test(t || '');
 // Marcações alternam entrada/saída (a equipe marca só entrada e saída; o intervalo mínimo é descontado no cálculo)
 const INTERVALO_CURTO = 15; // CLT art. 71 §1º: trabalho de mais de 4h até 6h tem intervalo de 15 min
+const proprio = p => p.origem === 'app' || p.origem === 'offline';           // marcada pelo colaborador (com ou sem internet)
+const ajustada = p => !proprio(p) || !!p.hora_original;                       // incluída/alterada por ajuste ou pelo gestor
+const tagOffline = p => p.pendente ? '<span class="tag">aguardando envio</span>' : p.origem === 'offline' ? '<span class="tag info">offline</span>' : '';
 const labelFor = i => i % 2 === 0 ? 'Entrada' : 'Saída';
 function eachDay(from, to, fn){ for (let k = from; k <= to; k = addDays(k, 1)) fn(k); }
 function monthsBetween(a, b){ const out = []; let [y, m] = a.slice(0, 7).split('-').map(Number); const end = b.slice(0, 7); for (;;){ const s = `${y}-${pad(m)}`; out.push(s); if (s >= end) break; m++; if (m > 12){ m = 1; y++; } } return out; }
@@ -538,6 +542,7 @@ async function ensureRange(uid, fromK, toK){
   st.forEach(s => { u.status[s.dia] = s; });
   rq.forEach(r => { u.reqs[r.id] = r; });
   hs.forEach(h => { (u.hist[h.dia] || (u.hist[h.dia] = [])).push(h); });
+  if (uid === S.me?.id) aplicarFila();
   js.forEach(j => { u.just[j.dia] = j; });
   span.forEach(m => u.months.add(m));
 }
@@ -593,7 +598,7 @@ function calc(uid, k, live){
   // Hora extra do dia (saldo positivo depois da tolerância) pede um motivo do colaborador
   const extra = counts && saldo > 0, just = U(uid).just[k]?.motivo || '';
   return {ps, worked, live:liveW, exp, saldo, banco, paga, counts, open, autoInt, type:st?.tipo || 'normal', obs:st?.obs || '', extra, just,
-    edited:ps.some(p => p.origem !== 'app' || p.hora_original), noGps:ps.filter(p => p.origem === 'app' && p.lat == null).length};
+    edited:ps.some(ajustada), noGps:ps.filter(p => proprio(p) && p.lat == null).length};
 }
 function extrasPendentes(uid){
   const out = [], tk = todayKey(), ini = profOf(uid)?.inicio || tk;
@@ -608,7 +613,7 @@ function sumRange(uid, from, to){
 }
 function localOf(p){
   if (p.lat == null){
-    if (p.origem !== 'app') return 'Lançamento manual';
+    if (!proprio(p)) return 'Lançamento manual';
     return p.geo_status === 'negado' ? 'GPS negado' : p.geo_status === 'timeout' ? 'GPS sem sinal' : 'Sem GPS';
   }
   let best = null;
@@ -677,7 +682,8 @@ async function showLogin(){
 async function startSession(session){
   S.session = session;
   const {data:me, error} = await sb.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
-  if (error){ toast(errMsg(error)); await showLogin(); return; }
+  if (error){ if (erroRede(error) && entrarSemInternet(session.user.id)) return; toast(errMsg(error)); await showLogin(); return; }
+  S.offline = false;
   if (!me){ await sb.auth.signOut(); toast('Esta conta não está cadastrada na equipe. Fale com o gestor.', 6000); await showLogin(); return; }
   if (!me.ativo){ await sb.auth.signOut(); toast('Seu usuário está inativo. Fale com o gestor.', 6000); await showLogin(); return; }
   S.me = me;
@@ -698,6 +704,7 @@ async function enterApp(){
   } catch (e){ showBanner('Não consegui carregar todos os dados: ' + errMsg(e)); }
   route();
   pushInit().then(() => render());
+  medirRelogio(); sincronizarFila(); salvarDados();
   const pend = extrasPendentes(S.me.id);
   if (pend.length) setTimeout(() => { if (S.view === 'hoje' && !$('ov-dlg').classList.contains('show')) pedirJustificativa(S.me.id, pend[pend.length - 1].k, false); }, 1200);
 }
@@ -742,6 +749,7 @@ function render(){
   if (S.view === 'admin') renderAdmin();
   if (S.view === 'conta') renderConta();
   const b = $('badge'); if (b){ b.hidden = !S.pending.length; b.textContent = S.pending.length; }
+  renderFila(); salvarDados();
 }
 
 // ================= HOJE =================
@@ -767,7 +775,7 @@ function renderToday(){
   const tName = c.type !== 'normal' ? TYPES[c.type] : holiday(tk, uid) ? 'Feriado: ' + holiday(tk, uid) : '';
   const pend = Object.values(U(uid).reqs).filter(r => r.dia === tk && r.status === 'pendente').length;
   $('h-list').innerHTML = (tName ? `<li><span class="lbl">Hoje</span><span class="tag type">${esc(tName)}</span></li>` : '') +
-    (n ? c.ps.map((p, i) => `<li><span><span class="lbl">${labelFor(i)}${p.hora_original || p.origem !== 'app' ? '<span class="tag">ajustado</span>' : ''}</span><span class="loc">${p.lat != null ? `<a href="${mapUrl(p)}" target="_blank" rel="noopener">${esc(localOf(p))}</a>` : esc(localOf(p))}</span></span><span class="t num">${p.t}</span></li>`).join('')
+    (n ? c.ps.map((p, i) => `<li><span><span class="lbl">${labelFor(i)}${ajustada(p) ? '<span class="tag">ajustado</span>' : ''}${tagOffline(p)}</span><span class="loc">${p.lat != null ? `<a href="${mapUrl(p)}" target="_blank" rel="noopener">${esc(localOf(p))}</a>` : esc(localOf(p))}</span></span><span class="t num">${p.t}</span></li>`).join('')
        : '<li class="empty" style="justify-content:center">Nenhuma marcação ainda.</li>') +
     (pend ? `<li><span class="lbl">Ajustes aguardando aprovação</span><span class="tag">${pend}</span></li>` : '');
   const ini = S.me.inicio || tk, m0 = tk.slice(0, 8) + '01';
@@ -825,20 +833,33 @@ function getPos(){
   });
 }
 let punching = false;
+// Marcação sem internet: confirma se repetiu em menos de 2 min (como no servidor) e guarda no aparelho
+async function marcarSemInternet(pos){
+  const ult = Object.values(U(S.me.id).punches).flat().filter(p => p.dia === noFuso(agoraServidor(), S.me.fuso).dia).map(p => toMin(p.t)).sort((a, b) => b - a)[0];
+  const agoraMin = toMin(noFuso(agoraServidor(), S.me.fuso).hora.slice(0, 5));
+  if (ult != null && agoraMin - ult >= 0 && agoraMin - ult < 2){
+    punching = false; renderToday(); punching = true;
+    if (!(await ask('Marcar de novo?', 'Você registrou um ponto há menos de 2 minutos. Deseja registrar outra marcação agora?', 'Registrar'))) return;
+  }
+  marcarNoAparelho(pos);
+}
 async function punch(){
   if (punching) return;
   punching = true;
   const btn = $('btn-punch'); btn.disabled = true;
   btn.innerHTML = '<span class="spin"></span>Obtendo localização…<span class="sub">permita o acesso, se o celular pedir</span>';
+  let pos = null;
   try {
-    const pos = await getPos();
+    pos = await getPos();
     if (pos.geo !== 'ok'){
       S.gpsState = pos.geo === 'negado' ? 'Localização bloqueada para este site — libere nas configurações do navegador.' : 'Não foi possível obter a localização.';
       if (S.cfg.exigir_gps){ toast(ERR.gps_obrigatorio, 6000); return; }
     } else S.gpsState = `Localização obtida (±${Math.round(pos.acc)} m)`;
     btn.innerHTML = '<span class="spin"></span>Registrando…<span class="sub">&nbsp;</span>';
+    if (S.offline || navigator.onLine === false){ await marcarSemInternet(pos); return; }
     const args = {p_lat:pos.lat ?? null, p_lng:pos.lng ?? null, p_precisao:pos.acc ?? null, p_geo:pos.geo, p_forcar:false};
     let {data, error} = await sb.rpc('registrar_ponto', args);
+    if (error && erroRede(error)){ await marcarSemInternet(pos); return; }
     if (error && String(error.message).includes('marcacao_duplicada')){
       punching = false; renderToday(); punching = true;
       if (!(await ask('Marcar de novo?', 'Você registrou um ponto há menos de 2 minutos. Deseja registrar outra marcação agora?', 'Registrar'))) return;
@@ -851,8 +872,135 @@ async function punch(){
     try { navigator.vibrate && navigator.vibrate(40); } catch (e) {}
     toast(`Ponto registrado às ${p.t} · ${localOf(p)}`, 5000);
     setTimeout(checarExtraHoje, 800);
-  } catch (e){ toast(errMsg(e), 6000); }
+  } catch (e){ if (pos && erroRede(e)) await marcarSemInternet(pos); else toast(errMsg(e), 6000); }
   finally { punching = false; btn.disabled = false; render(); }
+}
+
+// ================= SEM INTERNET (fila no aparelho) =================
+// Sem conexão, a marcação fica guardada no aparelho (localStorage) com o horário do celular corrigido pela diferença
+// para o servidor medida na última conexão, e é enviada por registrar_ponto_offline quando a internet volta.
+// O servidor aceita direto até 4 dias; depois disso vira solicitação para o gestor aprovar.
+const FILA_KEY = uid => 'ponto-equipe-fila-' + uid;
+const DADOS_KEY = uid => 'ponto-equipe-dados-' + uid;
+const RELOGIO_KEY = 'ponto-equipe-relogio';
+const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+const erroRede = e => { const m = String(e?.message || e || ''); return /Failed to fetch|NetworkError|Load failed|network request failed|fetch failed|ERR_INTERNET|ERR_NETWORK/i.test(m) || (typeof navigator !== 'undefined' && navigator.onLine === false); };
+const filaDe = uid => lsGet(FILA_KEY(uid), []);
+const salvarFila = (uid, f) => lsSet(FILA_KEY(uid), f);
+function novoId(){
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
+  const h = [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+async function medirRelogio(){
+  try {
+    const t0 = Date.now(), {data, error} = await sb.rpc('agora'), t1 = Date.now();
+    if (!error && data) lsSet(RELOGIO_KEY, {dif:new Date(data).getTime() - (t0 + t1) / 2, em:t1});
+  } catch (e) {}
+}
+const agoraServidor = () => Date.now() + (Number(lsGet(RELOGIO_KEY, {}).dif) || 0);
+function noFuso(ms, fuso){
+  const s = new Date(ms).toLocaleString('sv-SE', {timeZone:fuso || 'America/Sao_Paulo', hourCycle:'h23'});
+  const [d, h] = s.split(' '); return {dia:d, hora:h.slice(0, 8)};
+}
+// Coloca as marcações ainda não enviadas no meio das marcações do próprio usuário (para o cálculo e a tela)
+function aplicarFila(){
+  if (!S.me) return;
+  const u = U(S.me.id);
+  for (const k of Object.keys(u.punches)) u.punches[k] = u.punches[k].filter(p => !p.pendente);
+  for (const it of filaDe(S.me.id)){
+    if (it.erro) continue;
+    if (Object.values(u.punches).some(l => l.some(p => p.id_local === it.id_local))) continue;
+    (u.punches[it.dia] || (u.punches[it.dia] = [])).push({id:'local-' + it.id_local, id_local:it.id_local, user_id:S.me.id, dia:it.dia, hora:it.hora, t:it.hora.slice(0, 5),
+      origem:'offline', pendente:true, lat:it.lat, lng:it.lng, precisao:it.acc, geo_status:it.geo, removido:false});
+  }
+}
+function marcarNoAparelho(pos){
+  const ms = agoraServidor(), {dia, hora} = noFuso(ms, S.me.fuso);
+  const it = {id_local:novoId(), quando:new Date(ms).toISOString(), lat:pos.lat ?? null, lng:pos.lng ?? null, acc:pos.acc ?? null, geo:pos.geo, dia, hora};
+  const f = filaDe(S.me.id); f.push(it); salvarFila(S.me.id, f); aplicarFila();
+  try { navigator.vibrate && navigator.vibrate([40, 60, 40]); } catch (e) {}
+  toast(`Sem internet: marcação das ${hora.slice(0, 5)} guardada no aparelho. Ela será enviada quando a conexão voltar.`, 6500);
+}
+let sincronizando = false;
+async function sincronizarFila(){
+  if (sincronizando || !S.me || S.offline) return;
+  const uid = S.me.id, f = filaDe(uid).filter(it => !it.erro);
+  if (!f.length) return;
+  sincronizando = true;
+  let ok = 0, pend = 0; const dias = new Set();
+  try {
+    for (const it of f){
+      const {data, error} = await sb.rpc('registrar_ponto_offline', {p_id_local:it.id_local, p_quando:it.quando, p_lat:it.lat, p_lng:it.lng, p_precisao:it.acc, p_geo:it.geo});
+      const atual = filaDe(uid);
+      if (error){
+        if (erroRede(error)) break;
+        const x = atual.find(y => y.id_local === it.id_local); if (x) x.erro = errMsg(error); salvarFila(uid, atual);
+        continue;
+      }
+      salvarFila(uid, atual.filter(y => y.id_local !== it.id_local));
+      dias.add(it.dia);
+      if (data?.status === 'pendente') pend++; else ok++;
+    }
+  } catch (e) {}
+  finally { sincronizando = false; }
+  if (!dias.size) return;
+  for (const k of dias) invalidate(uid, k);
+  try { await Promise.all([...dias].map(k => ensureRange(uid, k, k))); if (pend) await loadMyReqs(); if (isG()) await loadTeam(); } catch (e) {}
+  aplicarFila(); render();
+  toast(`${ok ? `${ok} marcação(ões) feita(s) sem internet foram enviadas.` : ''}${pend ? ` ${pend} com mais de 4 dias foram para aprovação do gestor.` : ''}`.trim(), 6000);
+}
+function renderFila(){
+  const el = $('h-fila'); if (!el || !S.me) return;
+  const f = filaDe(S.me.id), pend = f.filter(it => !it.erro), err = f.filter(it => it.erro);
+  el.hidden = !f.length && !S.offline;
+  if (el.hidden) return;
+  el.className = 'banner' + (err.length ? '' : ' info');
+  el.innerHTML = (S.offline ? '<b>Sem internet.</b> Você pode marcar o ponto normalmente. ' : '') +
+    (pend.length ? `${pend.length} marcação(ões) guardada(s) no aparelho, aguardando envio${S.offline ? '' : ' (será feito assim que houver conexão)'}.` : S.offline ? 'As marcações serão enviadas quando a conexão voltar.' : '') +
+    err.map(it => `<div style="margin-top:6px">Não foi aceita: ${fmtDM(it.dia)} ${it.hora.slice(0, 5)} — ${esc(it.erro)}. Peça um ajuste ao gestor. <button class="link" data-descartar="${it.id_local}" style="padding:0">Descartar</button></div>`).join('');
+}
+// Guarda no aparelho os dados do próprio usuário, para abrir o app sem internet
+let salvarT = null;
+function salvarDados(){
+  if (!S.me || S.offline || salvarT) return;   // no máximo uma gravação a cada 1,5 s (grava o estado mais recente)
+  salvarT = setTimeout(() => {
+    salvarT = null; if (!S.me || S.offline) return;
+    const u = U(S.me.id), ps = {};
+    for (const [k, l] of Object.entries(u.punches)){ const x = l.filter(p => !p.pendente); if (x.length) ps[k] = x; }
+    lsSet(DADOS_KEY(S.me.id), {me:S.me, cfg:S.cfg, locais:S.locais, feriados:S.feriados, u:{punches:ps, status:u.status, just:u.just, lanc:u.lanc || []}, em:Date.now()});
+  }, 1500);
+}
+// Abre o app com os dados guardados quando não há conexão (sessão salva no aparelho)
+function entrarSemInternet(uid){
+  if (!uid){ const raw = lsGet('ponto-equipe-auth', null); uid = raw?.user?.id || raw?.currentSession?.user?.id; }
+  const d = uid && lsGet(DADOS_KEY(uid), null);
+  if (!d?.me) return false;
+  S.offline = true; S.me = d.me; S.cfg = {...S.cfg, ...(d.cfg || {})}; S.locais = d.locais || []; S.feriados = d.feriados || [];
+  const u = U(uid); u.punches = d.u?.punches || {}; u.status = d.u?.status || {}; u.just = d.u?.just || {}; u.lanc = d.u?.lanc || [];
+  aplicarFila();
+  screen('scr-app'); buildTabs();
+  $('pill').textContent = `${S.me.nome.split(' ')[0]} · sem internet`;
+  showBanner('');
+  route();
+  return true;
+}
+let voltando = false;
+async function tentarVoltar(){
+  if (!S.offline || voltando) return;
+  voltando = true;
+  try {
+    const {data:{session}} = await sb.auth.getSession();
+    if (!session) return;
+    const {error} = await sb.from('profiles').select('id').eq('id', session.user.id).maybeSingle();
+    if (error) return;
+    S.offline = false;
+    for (const k of Object.keys(C)) delete C[k];
+    await startSession(session);
+    await sincronizarFila();
+  } catch (e) {} finally { voltando = false; }
 }
 
 // ================= HISTÓRICO =================
@@ -887,7 +1035,7 @@ async function renderHist(){
   const reqs = Object.values(U(uid).reqs);
   $('m-days').innerHTML = keys.length ? keys.map(k => {
     const c = calc(uid, k), d = dateOf(k), np = c.ps.length, hol = holiday(k, uid);
-    const ptxt = np ? `<div class="p num">${c.ps.map(p => esc(p.t) + (p.hora_original || p.origem !== 'app' ? '*' : '')).join(' ')}</div>`
+    const ptxt = np ? `<div class="p num">${c.ps.map(p => esc(p.t) + (ajustada(p) ? '*' : '')).join(' ')}</div>`
       : `<div class="p muted">${c.type !== 'normal' ? esc(TYPES[c.type]) : hol ? 'Feriado: ' + esc(hol) : k === tk ? 'Sem marcações ainda' : c.exp ? (c.counts ? 'Falta / sem marcações' : 'Sem marcações') : 'Sem expediente'}</div>`;
     const tags = [];
     if (np && c.type !== 'normal') tags.push(`<span class="tag type">${esc(TYPES[c.type])}</span>`);
@@ -1043,7 +1191,7 @@ function renderSheet(){
       ${canAdj ? `<br><button class="link" data-act="justificar" style="padding:4px 0 0">${c.just ? 'Alterar motivo' : 'Informar o motivo'}</button>` : ''}</div>` : ''}
     <h3>Marcações</h3>
     <ul class="timeline">${ps.length ? ps.map((p, i) => `<li><span><span class="lbl">${labelFor(i)}</span>
-      ${p.hora_original ? `<span class="tag">era ${p.hora_original.slice(0, 5)}</span>` : ''}${p.origem === 'ajuste' ? '<span class="tag">incluída por ajuste</span>' : p.origem === 'gestor' ? '<span class="tag">lançada pelo gestor</span>' : ''}
+      ${p.hora_original ? `<span class="tag">era ${p.hora_original.slice(0, 5)}</span>` : ''}${p.origem === 'ajuste' ? '<span class="tag">incluída por ajuste</span>' : p.origem === 'gestor' ? '<span class="tag">lançada pelo gestor</span>' : ''}${tagOffline(p)}${p.origem === 'offline' && p.sincronizado_em ? `<span class="loc">Marcada sem internet; sincronizada em ${fmtTs(p.sincronizado_em)}</span>` : ''}
       <span class="loc">${p.lat != null ? `<a href="${mapUrl(p)}" target="_blank" rel="noopener">${esc(localOf(p))}</a> · ±${Math.round(p.precisao || 0)} m` : esc(localOf(p))}</span></span>
       <span class="t num">${p.t}</span></li>`).join('') : '<li class="empty" style="justify-content:center">Sem marcações neste dia.</li>'}</ul>
     ${reqs.length ? `<h3>Solicitações</h3>${reqs.map(r => `<div class="req"><div class="h">${esc(reqText(r))} ${ST_TAG[r.status] || ''}</div>
@@ -1182,7 +1330,7 @@ function buildReport(uid, from, to){
     if (c.extra){ if (c.just) obs.push(`Motivo da extra: ${c.just}`); else { obs.push('EXTRA SEM JUSTIFICATIVA'); semJust++; } }
     lancDe(uid, k, k).forEach(l => obs.push(`Lançamento no banco ${fmtSaldo(l.minutos)} (${l.motivo})`));
     if (c.counts){ w += c.worked; e += c.exp; s += c.saldo; b += c.banco; pg += c.paga; }
-    adj += ps.filter(p => p.origem !== 'app' || p.hora_original).length; nogps += c.noGps;
+    adj += ps.filter(ajustada).length; nogps += c.noGps;
     const locs = [...new Set(ps.map(localOf))];
     rows.push({k, wd:WD[d.getDay()], main, extras:extras.join(' '), worked:ps.length ? c.worked : null, exp:c.counts ? c.exp : null,
       saldo:c.counts ? c.saldo : null, banco:c.counts ? c.banco : null, paga:c.counts ? c.paga : null, obs:obs.join(' · '), locs:locs.join(' / '), edited:c.edited, off:c.exp === 0, ps, semJust:c.extra && !c.just});
@@ -1273,7 +1421,7 @@ async function exportXlsx(btn){
     });
     const ma = [['Nome','Data','Hora','Marcação','Origem','Hora original','Local','Latitude','Longitude','Precisão (m)','Mapa']];
     Rs.forEach(R => R.rows.forEach(r => r.ps.forEach((x, i) => ma.push([profOf(R.uid).nome, fmtDate(r.k), toMin(x.t)/1440, labelFor(i),
-      x.origem === 'app' ? (x.hora_original ? 'App (horário ajustado)' : 'App') : x.origem === 'ajuste' ? 'Ajuste aprovado' : 'Gestor',
+      x.origem === 'app' ? (x.hora_original ? 'App (horário ajustado)' : 'App') : x.origem === 'offline' ? `App sem internet (sincronizada ${x.sincronizado_em ? fmtTs(x.sincronizado_em) : ''})${x.hora_original ? ', horário ajustado' : ''}` : x.origem === 'ajuste' ? 'Ajuste aprovado' : 'Gestor',
       x.hora_original ? x.hora_original.slice(0, 5) : '', localOf(x), x.lat ?? '', x.lng ?? '', x.precisao != null ? Math.round(x.precisao) : '', x.lat != null ? 'Abrir mapa' : '']))));
     const wsm = X.utils.aoa_to_sheet(ma);
     for (let r = 1; r < ma.length; r++){
@@ -1311,7 +1459,7 @@ async function exportPdf(btn){
       doc.text(`Período: ${fmtDate(R.from)} a ${fmtDate(R.to)}`, W - 10, 14, {align:'right'});
       doc.setTextColor(30);
       doc.text(clean(`Nome: ${p.nome}     Matrícula: ${p.matricula || '-'}     Empresa: ${S.cfg.empresa || '-'}`), 10, 21);
-      const body = R.rows.map(r => [fmtDM(r.k), r.wd, ...r.main.map(x => x ? x.t + (x.origem !== 'app' || x.hora_original ? '*' : '') : ''), r.extras,
+      const body = R.rows.map(r => [fmtDM(r.k), r.wd, ...r.main.map(x => x ? x.t + (ajustada(x) ? '*' : '') : ''), r.extras,
         r.worked != null ? fmtDur(r.worked) : '', r.exp != null ? fmtDur(r.exp) : '', r.banco != null ? fmtSaldo(r.banco) : '', r.paga ? fmtDur(r.paga) : '', clean(r.locs), clean(r.obs)]);
       doc.autoTable({
         startY:25, theme:'grid', margin:{left:10, right:10, bottom:14}, showFoot:'lastPage',
@@ -1674,6 +1822,8 @@ function bind(){
     const can = t.closest('[data-cancel]'); if (can) return cancelReq(can.dataset.cancel);
     const usr = t.closest('#u-list [data-user]'); if (usr) return openUser(usr.dataset.user);
     const dl = t.closest('[data-del-loc]'); if (dl) return delLocal(dl.dataset.delLoc);
+    const dsc = t.closest('[data-descartar]');
+    if (dsc){ if (await ask('Descartar marcação?', 'Ela não foi aceita pelo servidor e será apagada deste aparelho. Peça ao gestor para incluir o horário correto.', 'Descartar')){ salvarFila(S.me.id, filaDe(S.me.id).filter(x => x.id_local !== dsc.dataset.descartar)); renderFila(); } return; }
     const dfe = t.closest('[data-del-fer]'); if (dfe) return delFeriado(dfe.dataset.delFer);
     const dlc = t.closest('[data-del-lanc]'); if (dlc) return delLanc(dlc.dataset.delLanc);
     const act = t.closest('#sheet [data-act]');
@@ -1722,6 +1872,8 @@ function bind(){
   $('fer-quem').addEventListener('change', () => { $('fer-pessoas').hidden = $('fer-quem').value !== 'alguns'; });
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState !== 'visible' || !S.me || !$('scr-app').classList.contains('on')) return;
+    if (S.offline) return tentarVoltar();
+    sincronizarFila();
     try {
       invalidate(S.me.id, todayKey());
       lancFalhou = false;
@@ -1745,10 +1897,17 @@ function tick(){
   bind(); tick(); setInterval(tick, 1000);
   try { navigator.serviceWorker?.addEventListener('message', e => { if (e.data?.go && S.me) go(e.data.go); }); } catch (e) {}
   sb.auth.onAuthStateChange((ev) => { if (ev === 'SIGNED_OUT'){ S.me = null; for (const k of Object.keys(C)) delete C[k]; showLogin(); } });
+  try { if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
+  window.addEventListener('online', () => { if (S.offline) tentarVoltar(); else sincronizarFila(); });
+  window.addEventListener('offline', () => renderFila());
+  setInterval(() => { if (S.offline) tentarVoltar(); else if (S.me && filaDe(S.me.id).some(it => !it.erro)) sincronizarFila(); }, 30000);
   try {
     const {data:{session}} = await sb.auth.getSession();
-    if (session) await startSession(session); else await showLogin();
-  } catch (e){ await showLogin(); toast(errMsg(e)); }
+    if (session) await startSession(session);
+    // Sem sessão válida mas com a sessão ainda guardada: o Supabase só a mantém quando a renovação falhou por falta de
+    // conexão (se o login tivesse expirado de vez, ela seria apagada). Nesse caso abre no modo sem internet.
+    else if (!(lsGet('ponto-equipe-auth', null) && entrarSemInternet())) await showLogin();
+  } catch (e){ if (!(lsGet('ponto-equipe-auth', null) && entrarSemInternet())) { await showLogin(); toast(errMsg(e)); } }
 })();
 })();
 </script>
