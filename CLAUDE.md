@@ -7,7 +7,7 @@ App de ponto eletrônico da equipe técnica do Rafael (GroundProbe Brasil). Resp
 | Parte | Onde |
 |---|---|
 | Front-end | `index.html` (página única, sem build). Publicado pelo GitHub Pages a partir da branch `main`, raiz: https://rafaelvbcosta.github.io/ponto-equipe/ |
-| PWA | `manifest.webmanifest`, `icon.svg`, `icon-192.png`, `icon-512.png`, `sw.js` (service worker só para push; sem cache) |
+| PWA | `manifest.webmanifest`, `icon.svg`, `icon-192.png`, `icon-512.png`, `sw.js` (push + cache do app para abrir sem internet: página rede-primeiro, CDN/ícones/fontes cache-primeiro; `CACHE` = `ponto-app-v1`, subir a versão se mudar a lista; registrado no boot) |
 | Back-end | Supabase, projeto `ponto-equipe`, id `wxqynubloybfmhozexpb`, região `sa-east-1`, org "BuscAqui" (plano free) |
 | SQL | `supabase/migrations/` (cópia do que foi aplicado; a fonte da verdade é o banco: `list_migrations` / `execute_sql`) |
 | Edge Functions | `supabase/functions/admin-usuarios/index.ts` e `supabase/functions/lembretes/` (`index.ts` + `webpush.ts`); deploy com `verify_jwt: false` (autenticam no código) |
@@ -18,11 +18,19 @@ Na mesma org do Supabase existe o projeto `buscaqui` (outro app). Não mexa nele
 
 - O front usa a chave *publishable*; toda a segurança está em RLS + funções `security definer`.
 - Tabelas só têm políticas de SELECT (exceto `config` e `locais` para gestor). **Nenhuma escrita direta em `punches`, `requests`, `day_status`, `historico`**: tudo passa por RPC.
-- RPCs: `registrar_ponto` (horário do servidor, no `profiles.fuso`; bloqueia repetição em menos de 2 min sem `p_forcar`), `solicitar_ajuste`, `cancelar_solicitacao`, `revisar_solicitacao` (gestor), `gestor_ajuste` (gestor, aplica direto), `gestor_salvar_usuario_v3` (v2 ainda existe), `senha_trocada`, `existe_gestor` (anon), `push_salvar`, `push_remover`, `vapid_publica`, `gestor_lancar_banco`, `gestor_remover_lancamento` e `gestor_periodo_tipo` (gestor; aplica um tipo de dia a um intervalo, até 1 ano, chamando `_aplicar_ajuste` dia a dia), `justificar_extra`.
+- RPCs: `registrar_ponto` (horário do servidor, no `profiles.fuso`; bloqueia repetição em menos de 2 min sem `p_forcar`), `solicitar_ajuste`, `cancelar_solicitacao`, `revisar_solicitacao` (gestor), `gestor_ajuste` (gestor, aplica direto), `gestor_salvar_usuario_v3` (v2 ainda existe), `senha_trocada`, `existe_gestor` (anon), `push_salvar`, `push_remover`, `vapid_publica`, `gestor_lancar_banco`, `gestor_remover_lancamento` e `gestor_periodo_tipo` (gestor; aplica um tipo de dia a um intervalo, até 1 ano, chamando `_aplicar_ajuste` dia a dia), `justificar_extra`, `registrar_ponto_offline` e `agora`.
 - `_aplicar_ajuste` é interna (sem execute para ninguém) e grava em `historico`. Marcações nunca são apagadas: `removido = true`; alteração guarda `hora_original`.
 - Contas são criadas pela Edge Function (`criar`, `senha`). `bootstrap` só funciona enquanto não existe nenhum gestor. Cadastro público do Supabase Auth está **desligado**.
 - Mudanças de schema: sempre por `apply_migration`, preferindo mudanças não destrutivas (ex.: criar `_v2` em vez de dropar função). Salve uma cópia em `supabase/migrations/`.
 - O servidor MCP do Supabase pede confirmação para SQL com `delete`/`revoke` e, na sessão na nuvem, essa pergunta não chega ao Rafael (expira em 60 s). Nesses casos peça para ele rodar no SQL Editor. A migration `20261113120000_lembretes_push.sql` foi aplicada assim e por isso não aparece em `list_migrations`.
+
+## Marcação sem internet (27/11/2026, opção A do Rafael, limite de 4 dias)
+
+- Sem conexão (erro de rede na chamada ou modo offline), `punch()` guarda a marcação em `localStorage` (`ponto-equipe-fila-<uid>`: id_local, quando, GPS, dia/hora no fuso do perfil). Horário = relógio do celular + diferença para o servidor medida por `rpc('agora')` na última conexão (`ponto-equipe-relogio`). A marcação pendente entra no cálculo (`aplicarFila`, `pendente: true`, tag "aguardando envio").
+- `sincronizarFila()` (ao entrar, evento `online`, voltar ao app, a cada 30 s) envia por `registrar_ponto_offline(p_id_local, p_quando, …)`: idempotente pelo `id_local` (índice único em `punches`/`requests`); até 4 dias grava `punches` com `origem = 'offline'`, `hora_dispositivo`, `sincronizado_em` + `historico` ('offline'); mais de 4 dias vira `requests` 'incluir' pendente; horário > 2 min no futuro → `hora_futura`; respeita `exigir_gps`. Item recusado fica com `erro` na fila (não reenvia) e a tela Hoje oferece "Descartar".
+- Abrir sem internet: `salvarDados()` guarda os dados do próprio usuário (`ponto-equipe-dados-<uid>`). Se `getSession` não devolve sessão mas `ponto-equipe-auth` continua no aparelho (renovação falhou por rede) ou o perfil não carrega por erro de rede, `entrarSemInternet()` abre com esses dados (`S.offline`, pill "sem internet"); `tentarVoltar()` reconecta e sincroniza. Ajustes, relatórios e demais funções precisam de internet.
+- `origem = 'offline'` é marcação do próprio colaborador (helpers `proprio`/`ajustada`): não conta como ajustada; aparece com tag "offline" e, nos relatórios, "App sem internet (sincronizada …)".
+- Teste do service worker de verdade: servidor local (`python3 -m http.server` na pasta acima do repo) + Playwright com `PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS=1`, `context.route` para o CDN (o sandbox não acessa jsdelivr) e `context.setOffline(true)`.
 
 ## Lembretes de marcação (push)
 
