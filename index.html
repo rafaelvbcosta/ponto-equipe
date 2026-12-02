@@ -1504,10 +1504,11 @@ async function exportXlsx(btn){
       // Extrato do banco (igual ao PDF, em formato de tabela)
       r += 2;
       put(sh, r, 0, 'Banco de horas', est({sz:10, b:true, cor:'FFFFFF', bg:COR.verde, h:'left'})); for (let c = 1; c <= 4; c++) put(sh, r, c, '', est({bg:COR.verde})); merge(sh, r, 0, 4);
-      [['Saldo anterior', R.ex.ant], ['Banco dos dias do período', R.ex.dias], ['Lançamentos manuais no período', R.ex.lanc], ['Saldo final do banco', R.ex.fim]].forEach(([t, m], k) => {
-        r++; const fim = k === 3, bg = fim ? COR.total : undefined;
-        put(sh, r, 0, t, est({h:'left', b:fim, bg})); for (let c = 1; c <= 3; c++) put(sh, r, c, '', est({bg})); merge(sh, r, 0, 3);
-        put(sh, r, 4, fmtSaldo(m), est({b:true, bg, cor:corSaldo(m)}));
+      [['Saldo anterior', R.ex.ant], ['Banco dos dias do período', R.ex.dias], ['Lançamentos manuais no período', R.ex.lanc], ['Saldo acumulado do banco de horas', R.ex.fim]].forEach(([t, m], k) => {
+        r++; const fim = k === 3, bg = fim ? (m < 0 ? 'FDECEC' : 'E3EFE6') : undefined, sz = fim ? 11 : 9;
+        put(sh, r, 0, t, est({h:'left', b:fim, bg, sz})); for (let c = 1; c <= 3; c++) put(sh, r, c, '', est({bg})); merge(sh, r, 0, 3);
+        put(sh, r, 4, fmtSaldo(m), est({b:true, bg, sz:fim ? 13 : 9, cor:corSaldo(m)}));
+        if (fim) altura(sh, r, 22);
       });
       r++; put(sh, r, 0, 'Dias com extra sem justificativa', est({h:'left'})); for (let c = 1; c <= 3; c++) put(sh, r, c, '', est({})); merge(sh, r, 0, 3);
       put(sh, r, 4, R.semJust, R.semJust ? est({b:true, cor:COR.laranja, bg:COR.laranjaBg}) : est({}));
@@ -1595,11 +1596,19 @@ function montarPdf(Rs){
           if (h.section === 'foot' && h.column.index === 9 && R.b) h.cell.styles.textColor = R.b < 0 ? RED : GREEN;
         }
       });
-      let y = doc.lastAutoTable.finalY + 6;
-      if (y + (sign ? 38 : 18) > H - 12){ doc.addPage(); y = 18; }
-      doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.setTextColor(30);
-      doc.text(`Banco de horas: saldo anterior ${fmtSaldo(R.ex.ant)}  +  dias do período ${fmtSaldo(R.ex.dias)}  +  lançamentos manuais ${fmtSaldo(R.ex.lanc)}  =  saldo final ${fmtSaldo(R.ex.fim)}`, 10, y);
-      doc.setFont('helvetica', 'normal'); y += 6;
+      let y = doc.lastAutoTable.finalY + 5;
+      if (y + (sign ? 50 : 30) > H - 12){ doc.addPage(); y = 16; }
+      // Destaque: saldo acumulado do banco de horas (quadro colorido) + composição em linha menor
+      const neg = R.ex.fim < 0, corF = neg ? [253,236,236] : [227,239,230], corT = neg ? RED : GREEN;
+      doc.setFillColor(...corF); doc.setDrawColor(...corT); doc.setLineWidth(0.5);
+      doc.roundedRect(10, y, 120, 13, 2, 2, 'FD');
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(30);
+      doc.text('Saldo acumulado do banco de horas', 14, y + 8.3);
+      doc.setFontSize(15); doc.setTextColor(...corT);
+      doc.text(fmtSaldo(R.ex.fim), 126, y + 8.8, {align:'right'});
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(70);
+      doc.text(`Saldo anterior ${fmtSaldo(R.ex.ant)}  +  dias do período ${fmtSaldo(R.ex.dias)}  +  lançamentos manuais ${fmtSaldo(R.ex.lanc)}  =  ${fmtSaldo(R.ex.fim)}`, 136, y + 8.3);
+      y += 19;
       doc.setFontSize(7.8); doc.setTextColor(90);
       const rodape = `* Marcação incluída ou ajustada (${R.adj} no período). Faltas: ${R.faltas}. Extras sem justificativa: ${R.semJust}. Marcações sem GPS: ${R.nogps}. Tolerância diária: ${Number(S.cfg.tolerancia) || 0} min. Intervalo pré-assinalado: 15 min (mais de 4h) / ${Number(S.cfg.intervalo_min ?? 60)} min (mais de 6h). Em qualquer dia, até ${fmtDur(Number(S.cfg.limite_banco_dia ?? 120))} de extra vão para o banco e o excedente é pago como extra a 100%.`;
       const nota = doc.splitTextToSize(rodape, W - 20);
