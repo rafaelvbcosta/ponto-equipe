@@ -61,7 +61,7 @@ Na mesma org do Supabase existe o projeto `buscaqui` (outro app). Não mexa nele
 
 ## Relatórios
 
-Excel (SheetJS 0.18.5) com abas Resumo (equipe), Espelho por pessoa, Marcações (coordenadas + link do mapa) e Ajustes. Espelho e PDF terminam com o extrato do banco: saldo anterior + dias do período + lançamentos = saldo final. PDF (jsPDF 2.5.1 + autotable 3.8.2), A4 paisagem, uma pessoa por página, com campos de assinatura.
+Excel com formatação no padrão do PDF (**xlsx-js-style 1.2.0** = SheetJS 0.18.5 com estilos de célula; a versão comum do SheetJS não grava estilos), abas Resumo (equipe, com totais), Espelho por pessoa (mesmas 13 colunas do PDF, datas dd/mm, marcação ajustada com `*`, horas trabalhadas/previstas/extras como número `[h]:mm`, banco como texto colorido), Marcações (coordenadas + link do mapa) e Ajustes. Cada célula recebe cópia própria do estilo (a biblioteca grava o formato de número no objeto de estilo). `ajustarAbas()` edita o XML de cada aba dentro do zip (`XLSX.CFB`) para A4 paisagem com largura ajustada à página, sem linhas de grade e cabeçalho congelado (a biblioteca não grava isso). Espelho e PDF terminam com o extrato do banco: saldo anterior + dias do período + lançamentos = saldo final. PDF (jsPDF 2.5.1 + autotable 3.8.2), A4 paisagem, uma pessoa por página, com campos de assinatura.
 
 ## Como testar antes de publicar
 
@@ -71,7 +71,8 @@ Excel (SheetJS 0.18.5) com abas Resumo (equipe), Espelho por pessoa, Marcações
 - Para chamar Edge Functions a partir do banco: `net.http_post(...)` e ler `net._http_response`.
 - `_lembretes_candidatos(p_agora)` aceita um horário fixo para testar cenários.
 - Para o front, rode o `index.html` no jsdom com um mock de `window.supabase` (servindo o mock no lugar do CDN do supabase-js) e as libs de xlsx/jspdf locais.
-- Verifique sempre `node --check` no script e gere um Excel/PDF de exemplo.
+- Verifique sempre `node --check` no script e gere um Excel/PDF de exemplo. Para ver o Excel: `soffice --headless --convert-to pdf` + `pdftoppm` (LibreOffice está no sandbox); estilos e impressão podem ser lidos com `openpyxl`.
+- Os testes do jsdom fixam a data em 27/11/2026 (os cenários usam dias de novembro) e precisam de `TextEncoder`/`TextDecoder` no `window` (o jsdom não tem; todo navegador tem).
 - Publicar = commit + push em `main` (o Pages atualiza em 1–2 min).
 
 ## Pendências (pedidas pelo Rafael, ainda não implementadas)
