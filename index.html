@@ -1448,7 +1448,7 @@ async function exportXlsx(btn){
 
     // ---------- Resumo da equipe ----------
     if (Rs.length > 1){
-      const sh = nova(), H = ['Nome','Matrícula','Trabalhado','Previsto','Banco dos dias','Lançamentos manuais','Saldo anterior','Saldo final do banco','Extras pagas (100%)','Faltas','Extras sem justificativa','Marcações ajustadas','Marcações sem GPS'];
+      const sh = nova(), H = ['Nome','Matrícula','Trabalhado','Previsto','Banco dos dias','Lançamentos manuais','Saldo anterior','Saldo acumulado do banco de horas','Extras pagas (100%)','Faltas','Extras sem justificativa','Marcações ajustadas','Marcações sem GPS'];
       titulo(sh, 'Resumo da equipe', H.length, periodo);
       put(sh, 1, 0, `Empresa: ${S.cfg.empresa || '-'}     ${gerado}`, est({cor:COR.suave, h:'left', borda:false})); merge(sh, 1, 0, H.length - 1);
       H.forEach((t, c) => put(sh, 3, c, t, CAB)); altura(sh, 3, 30);
@@ -1458,7 +1458,7 @@ async function exportXlsx(btn){
         put(sh, r, 0, p.nome, est({h:'left', bg})); put(sh, r, 1, p.matricula || '', est({bg}));
         put(sh, r, 2, R.w / 1440, est({bg}), '[h]:mm'); put(sh, r, 3, R.e / 1440, est({bg}), '[h]:mm');
         [[4, R.ex.dias], [5, R.ex.lanc], [6, R.ex.ant]].forEach(([c, m]) => put(sh, r, c, fmtSaldo(m), est({bg, cor:corSaldo(m)})));
-        put(sh, r, 7, fmtSaldo(R.ex.fim), est({bg, b:true, cor:corSaldo(R.ex.fim)}));
+        put(sh, r, 7, fmtSaldo(R.ex.fim), est({b:true, sz:11, bg:R.ex.fim < 0 ? 'FDECEC' : 'E3EFE6', cor:corSaldo(R.ex.fim)}));   // destaque, como no espelho
         put(sh, r, 8, R.pg / 1440, est({bg}), '[h]:mm');
         put(sh, r, 9, R.faltas, est({bg})); put(sh, r, 10, R.semJust, R.semJust ? est({b:true, cor:COR.laranja, bg:COR.laranjaBg}) : est({bg}));
         put(sh, r, 11, R.adj, est({bg})); put(sh, r, 12, R.nogps, est({bg}));
@@ -1470,7 +1470,7 @@ async function exportXlsx(btn){
       put(sh, r, 2, tot.w / 1440, T, '[h]:mm'); put(sh, r, 3, tot.e / 1440, T, '[h]:mm');
       [[4, tot.b], [5, tot.l], [6, tot.a], [7, tot.fim]].forEach(([c, m]) => put(sh, r, c, fmtSaldo(m), est({b:true, bg:COR.total, cor:corSaldo(m)})));
       put(sh, r, 8, tot.pg / 1440, T, '[h]:mm'); [tot.f, tot.sj, tot.adj, tot.ng].forEach((v, k) => put(sh, r, 9 + k, v, T));
-      fecha(sh, [30, 11, 11, 10, 12, 13, 12, 13, 13, 8, 13, 12, 12], 'Resumo', 4);
+      fecha(sh, [30, 11, 11, 10, 12, 13, 12, 18, 13, 8, 13, 12, 12], 'Resumo', 4);
     }
 
     // ---------- Espelho por pessoa (mesmas colunas do PDF) ----------
