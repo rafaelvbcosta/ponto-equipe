@@ -74,6 +74,7 @@ Excel com formatação no padrão do PDF (**xlsx-js-style 1.2.0** = SheetJS 0.18
 - Verifique sempre `node --check` no script e gere um Excel/PDF de exemplo. Para ver o Excel: `soffice --headless --convert-to pdf` + `pdftoppm` (LibreOffice está no sandbox); estilos e impressão podem ser lidos com `openpyxl`.
 - Os testes do jsdom fixam a data em 27/11/2026 (os cenários usam dias de novembro) e precisam de `TextEncoder`/`TextDecoder` no `window` (o jsdom não tem; todo navegador tem).
 - Publicar = commit + push em `main` (o Pages atualiza em 1–2 min).
+- Depois de publicar, confira o deploy: `gh api "repos/rafaelvbcosta/ponto-equipe/actions/runs?per_page=1" --jq '.workflow_runs[0] | .head_sha[0:7]+" "+.status+" "+(.conclusion//"")'`. Em 02/12/2026 o build falhou por erro do GitHub ("Pull ghcr.io/actions/jekyll-build-pages") e o re-run ficou preso na fila sem poder ser cancelado (nem `force-cancel`); a API `pages/builds` é bloqueada pelo proxy. O que resolve é um novo push em `main` (dispara um build novo).
 
 ## Pendências (pedidas pelo Rafael, ainda não implementadas)
 
