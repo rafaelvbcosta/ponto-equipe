@@ -316,8 +316,11 @@ details ul{margin:8px 0 0;padding-left:18px;font-size:12.5px;color:var(--muted);
     <div class="card">
       <div class="note" id="r-info">Calculando…</div>
       <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="r-xlsx">Baixar Excel</button><button class="btn primary" id="r-pdf">Baixar PDF</button></div>
+      <button class="btn full" style="margin-top:8px" id="r-mail">✉ Enviar PDF por e-mail</button>
       <button class="btn full" style="margin-top:8px" id="r-pdfs" hidden>PDF por pessoa (.zip)</button>
-      <div class="note" id="r-pdfs-nota" style="margin-top:4px" hidden>Um arquivo PDF para cada pessoa da equipe, todos dentro de um .zip.</div>
+      <button class="btn full" style="margin-top:8px" id="r-mails" hidden>✉ Enviar PDFs separados por e-mail</button>
+      <div class="note" id="r-pdfs-nota" style="margin-top:4px" hidden>Um PDF para cada pessoa da equipe: todos num .zip para baixar, ou anexados separados no e-mail.</div>
+      <div class="note" style="margin-top:4px">O envio abre o compartilhar do celular com o PDF já anexado: escolha o Gmail, Outlook ou outro app e coloque o destinatário.</div>
       <label class="chk"><input type="checkbox" id="r-sign" checked> Incluir campos de assinatura no PDF</label>
     </div>
   </section>
@@ -1392,7 +1395,8 @@ async function renderReport(){
     $('r-who').innerHTML = `<option value="todos">Toda a equipe</option>` + S.team.map(p => `<option value="${p.id}">${esc(p.nome)}${p.ativo ? '' : ' (inativo)'}</option>`).join('');
   }
   const equipe = isG() && $('r-who').value === 'todos';
-  $('r-pdfs').hidden = !equipe; $('r-pdfs-nota').hidden = !equipe;
+  $('r-pdfs').hidden = !equipe; $('r-mails').hidden = !equipe; $('r-pdfs-nota').hidden = !equipe;
+  $('r-mail').textContent = equipe ? '✉ Enviar PDF da equipe por e-mail' : '✉ Enviar PDF por e-mail';
   const P = reportPeriod();
   if (!P){ $('r-info').textContent = 'Escolha as datas do intervalo.'; return; }
   const my = ++repToken, uids = reportUids();
@@ -1673,36 +1677,91 @@ function montarPdf(Rs){
     for (let i = 1; i <= n; i++){ doc.setPage(i); doc.setFontSize(7.5); doc.setTextColor(140); doc.text(`Página ${i} de ${n}`, W - 10, H - 6, {align:'right'}); }
     return doc;
 }
+async function pdfTotal(){
+  const {P, Rs} = await prepReport();
+  await loadScript(JSPDF_URL); await loadScript(AUTOTABLE_URL);
+  const who = Rs.length > 1 ? 'equipe' : slug(profOf(Rs[0].uid).nome);
+  return {P, Rs, nome:`ponto_${who}_${P.from}_a_${P.to}.pdf`, blob:new Blob([montarPdf(Rs).output('arraybuffer')], {type:'application/pdf'})};
+}
 async function exportPdf(btn){
   setBusyBtn(btn, true, 'Gerando…');
-  try {
-    const {P, Rs} = await prepReport();
-    await loadScript(JSPDF_URL); await loadScript(AUTOTABLE_URL);
-    const doc = montarPdf(Rs);
-    const who = Rs.length > 1 ? 'equipe' : slug(profOf(Rs[0].uid).nome);
-    saveFile(`ponto_${who}_${P.from}_a_${P.to}.pdf`, new Blob([doc.output('arraybuffer')], {type:'application/pdf'}));
-  } catch (e){ toast(errMsg(e), 5000); }
+  try { const f = await pdfTotal(); saveFile(f.nome, f.blob); }
+  catch (e){ toast(errMsg(e), 5000); }
   finally { setBusyBtn(btn, false); }
 }
 // Um PDF por pessoa, todos num .zip (vários downloads seguidos costumam ser bloqueados pelo navegador, principalmente no iPhone)
+async function pdfsPorPessoa(btn, P, Rs){
+  await loadScript(JSPDF_URL); await loadScript(AUTOTABLE_URL);
+  const out = [], usados = new Set();
+  for (let i = 0; i < Rs.length; i++){
+    btn.innerHTML = `<span class="spin"></span>Gerando ${i + 1}/${Rs.length}…`;
+    await new Promise(r => setTimeout(r, 0));   // deixa a tela atualizar entre um PDF e outro
+    const R = Rs[i], p = profOf(R.uid);
+    let nome = `ponto_${slug(p.nome) || 'pessoa'}_${P.from}_a_${P.to}`;
+    if (usados.has(nome)) nome += '_' + (slug(p.matricula) || i + 1);
+    usados.add(nome);
+    out.push({nome:nome + '.pdf', dados:new Uint8Array(montarPdf([R]).output('arraybuffer'))});
+  }
+  return out;
+}
+async function salvarZip(P, pdfs){
+  await loadScript(XLSX_URL);
+  const X = window.XLSX, zip = X.CFB.utils.cfb_new();
+  for (const f of pdfs) X.CFB.utils.cfb_add(zip, f.nome, f.dados);
+  const out = X.CFB.write(zip, {fileType:'zip', type:'array'});
+  saveFile(`ponto_pdfs_por_pessoa_${P.from}_a_${P.to}.zip`, new Blob([out], {type:'application/zip'}));
+}
 async function exportPdfPorPessoa(btn){
   setBusyBtn(btn, true, 'Gerando…');
   try {
     const {P, Rs} = await prepReport();
-    await Promise.all([loadScript(JSPDF_URL), loadScript(XLSX_URL)]); await loadScript(AUTOTABLE_URL);
-    const X = window.XLSX, zip = X.CFB.utils.cfb_new(), usados = new Set();
-    for (let i = 0; i < Rs.length; i++){
-      btn.innerHTML = `<span class="spin"></span>Gerando ${i + 1}/${Rs.length}…`;
-      await new Promise(r => setTimeout(r, 0));   // deixa a tela atualizar entre um PDF e outro
-      const R = Rs[i], p = profOf(R.uid);
-      let nome = `ponto_${slug(p.nome) || 'pessoa'}_${P.from}_a_${P.to}`;
-      if (usados.has(nome)) nome += '_' + (slug(p.matricula) || i + 1);
-      usados.add(nome);
-      X.CFB.utils.cfb_add(zip, nome + '.pdf', new Uint8Array(montarPdf([R]).output('arraybuffer')));
-    }
-    const out = X.CFB.write(zip, {fileType:'zip', type:'array'});
-    saveFile(`ponto_pdfs_por_pessoa_${P.from}_a_${P.to}.zip`, new Blob([out], {type:'application/zip'}));
+    await salvarZip(P, await pdfsPorPessoa(btn, P, Rs));
     toast(`${Rs.length} PDFs gerados (um por pessoa), dentro do arquivo .zip.`, 5000);
+  } catch (e){ toast(errMsg(e), 5000); }
+  finally { setBusyBtn(btn, false); }
+}
+
+// ===== Envio por e-mail: abre o compartilhar do aparelho (Gmail, Outlook, WhatsApp…) com os PDFs anexados =====
+const podeCompartilhar = files => { try { return !!(navigator.canShare && navigator.share && navigator.canShare({files})); } catch (_){ return false; } };
+// Devolve false se o aparelho/navegador não compartilha arquivos (quem chama baixa o arquivo no lugar)
+async function compartilhar(files, titulo, texto){
+  if (!podeCompartilhar(files)) return false;
+  const dados = {files, title:titulo, text:texto};
+  try { await navigator.share(dados); return true; }
+  catch (e){
+    if (e && e.name === 'AbortError') return true;           // a pessoa fechou o compartilhar
+    if (!e || e.name !== 'NotAllowedError') throw e;
+  }
+  // O navegador só abre o compartilhar logo depois de um toque; gerar os PDFs pode passar desse tempo (comum no iPhone)
+  await dialog(`<h2>${files.length > 1 ? files.length + ' PDFs prontos' : 'PDF pronto'}</h2>
+    <p class="note" style="font-size:14px;margin:0">Toque em Enviar e escolha o app de e-mail (Gmail, Outlook…). ${files.length > 1 ? 'Os arquivos vão anexados separados, um por pessoa.' : esc(files[0].name)}</p>
+    <div class="btn-row" style="margin-top:16px"><button class="btn" data-r="0">Cancelar</button><button class="btn primary" data-r="1">✉ Enviar</button></div>`,
+    r => { if (r === '1') navigator.share(dados).catch(e => { if (!e || e.name !== 'AbortError') toast(errMsg(e), 5000); }); return true; });
+  return true;
+}
+const periodoTxt = P => `${fmtDate(P.from)} a ${fmtDate(P.to)}`;
+async function enviarPdfEmail(btn){
+  setBusyBtn(btn, true, 'Gerando…');
+  try {
+    const f = await pdfTotal(), quem = f.Rs.length > 1 ? 'equipe' : profOf(f.Rs[0].uid).nome;
+    const file = new File([f.blob], f.nome, {type:'application/pdf'});
+    setBusyBtn(btn, false);
+    const ok = await compartilhar([file], `Relatório de ponto – ${quem} – ${periodoTxt(f.P)}`,
+      `Segue em anexo o relatório de ponto (${f.Rs.length > 1 ? 'toda a equipe' : quem}) de ${periodoTxt(f.P)}.`);
+    if (!ok){ saveFile(f.nome, f.blob); toast('Este navegador não abre o envio com anexo. O PDF foi baixado: anexe-o ao e-mail.', 6000); }
+  } catch (e){ toast(errMsg(e), 5000); }
+  finally { setBusyBtn(btn, false); }
+}
+async function enviarPdfsSeparados(btn){
+  setBusyBtn(btn, true, 'Gerando…');
+  try {
+    const {P, Rs} = await prepReport();
+    const pdfs = await pdfsPorPessoa(btn, P, Rs);
+    const files = pdfs.map(f => new File([f.dados], f.nome, {type:'application/pdf'}));
+    setBusyBtn(btn, false);
+    const ok = await compartilhar(files, `Relatórios de ponto – ${periodoTxt(P)}`,
+      `Seguem em anexo os relatórios de ponto de ${periodoTxt(P)}, um arquivo por pessoa (${Rs.length}).`);
+    if (!ok){ await salvarZip(P, pdfs); toast('Este navegador não abre o envio com anexos. Os PDFs foram baixados num .zip: anexe-o ao e-mail.', 6000); }
   } catch (e){ toast(errMsg(e), 5000); }
   finally { setBusyBtn(btn, false); }
 }
@@ -2069,6 +2128,8 @@ function bind(){
   $('r-xlsx').addEventListener('click', e => exportXlsx(e.currentTarget));
   $('r-pdf').addEventListener('click', e => exportPdf(e.currentTarget));
   $('r-pdfs').addEventListener('click', e => exportPdfPorPessoa(e.currentTarget));
+  $('r-mail').addEventListener('click', e => enviarPdfEmail(e.currentTarget));
+  $('r-mails').addEventListener('click', e => enviarPdfsSeparados(e.currentTarget));
   $('u-new').addEventListener('click', () => openUser(null));
   $('loc-add').addEventListener('click', e => addLocal(e.currentTarget));
   $('loc-here').addEventListener('click', async e => {
