@@ -293,6 +293,8 @@ details ul{margin:8px 0 0;padding-left:18px;font-size:12.5px;color:var(--muted);
   <section class="view" id="v-aprov">
     <div class="row-between" style="margin-bottom:10px"><h2 style="margin:0">Solicitações pendentes</h2><button class="link" id="a-reload">Atualizar</button></div>
     <div id="a-list"></div>
+    <div class="row-between" style="margin:18px 0 10px"><h2 style="margin:0">Marcações para revisar</h2></div>
+    <div id="a-rev"></div>
   </section>
 
   <!-- RELATÓRIO -->
@@ -480,7 +482,7 @@ function holiday(k, uid){
 // ================= ESTADO =================
 const S = {
   session:null, me:null, cfg:{tolerancia:10, feriados_nac:true, exigir_gps:false, empresa:'', intervalo_min:60, limite_banco_dia:120, lembretes:true, lembrete_min:5}, locais:[], team:[],
-  feriados:[], teamToday:{}, pending:[], myReqs:[], view:'hoje', month:null, target:null, rMode:'month', lastKey:null, gpsState:''
+  feriados:[], revisoes:[], teamToday:{}, pending:[], myReqs:[], view:'hoje', month:null, target:null, rMode:'month', lastKey:null, gpsState:''
 };
 const C = {};
 const U = uid => C[uid] || (C[uid] = {months:new Set(), punches:{}, status:{}, reqs:{}, hist:{}, lanc:null, just:{}});
@@ -701,7 +703,7 @@ async function enterApp(){
     if (cfg.data) S.cfg = cfg.data;
     S.locais = loc.data || [];
     await loadFeriados();
-    if (isG()) await loadTeam();
+    if (isG()) await Promise.all([loadTeam(), loadRevisoes()]);
     await Promise.all([ensureRange(S.me.id, S.me.inicio < S.month + '-01' ? S.me.inicio : S.month + '-01', todayKey()), loadMyReqs(), isG() ? loadPending() : null, ensureLanc(S.me.id)]);
   } catch (e){ showBanner('Não consegui carregar todos os dados: ' + errMsg(e)); }
   route();
@@ -1046,6 +1048,7 @@ async function renderHist(){
     if (c.autoInt) tags.push(`<span class="tag info">−${fmtDur(c.autoInt)} intervalo</span>`);
     if (c.paga) tags.push(`<span class="tag type">${fmtDur(c.paga)} paga 100%</span>`);
     if (c.extra && !c.just) tags.push('<span class="tag">extra sem motivo</span>');
+    if (isG() && revNoDia(uid, k).length) tags.push('<span class="tag">⚑ a revisar</span>');
     const pend = reqs.filter(r => r.dia === k && r.status === 'pendente').length;
     if (pend) tags.push(`<span class="tag">${pend} pendente${pend > 1 ? 's' : ''}</span>`);
     return `<li class="day${c.exp === 0 && !np ? ' off' : ''}${k === tk ? ' today' : ''}" data-k="${k}">
@@ -1194,7 +1197,10 @@ function renderSheet(){
     <h3>Marcações</h3>
     <ul class="timeline">${ps.length ? ps.map((p, i) => `<li><span><span class="lbl">${labelFor(i)}</span>
       ${p.hora_original ? `<span class="tag">era ${p.hora_original.slice(0, 5)}</span>` : ''}${p.origem === 'ajuste' ? '<span class="tag">incluída por ajuste</span>' : p.origem === 'gestor' ? '<span class="tag">lançada pelo gestor</span>' : ''}${tagOffline(p)}${p.origem === 'offline' && p.sincronizado_em ? `<span class="loc">Marcada sem internet; sincronizada em ${fmtTs(p.sincronizado_em)}</span>` : ''}
-      <span class="loc">${p.lat != null ? `<a href="${mapUrl(p)}" target="_blank" rel="noopener">${esc(localOf(p))}</a> · ±${Math.round(p.precisao || 0)} m` : esc(localOf(p))}</span></span>
+      <span class="loc">${p.lat != null ? `<a href="${mapUrl(p)}" target="_blank" rel="noopener">${esc(localOf(p))}</a> · ±${Math.round(p.precisao || 0)} m` : esc(localOf(p))}</span>
+      ${G && !p.pendente ? (() => { const rv = revDe(p.id); return rv
+        ? `<span class="loc" style="color:var(--warn);font-weight:800">⚑ A revisar${rv.nota ? ': ' + esc(rv.nota) : ''}</span><button class="link" data-act="revisado" data-id="${rv.id}" style="padding:2px 0">Marcar como revisada</button>`
+        : `<button class="link" data-act="revisar" data-id="${p.id}" style="padding:2px 0;color:var(--muted);font-size:12.5px">⚑ Marcar para revisar</button>`; })() : ''}</span>
       <span class="t num">${p.t}</span></li>`).join('') : '<li class="empty" style="justify-content:center">Sem marcações neste dia.</li>'}</ul>
     ${reqs.length ? `<h3>Solicitações</h3>${reqs.map(r => `<div class="req"><div class="h">${esc(reqText(r))} ${ST_TAG[r.status] || ''}</div>
       <div class="m">Motivo: ${esc(r.motivo)}${r.resposta ? `<br>Resposta: ${esc(r.resposta)}` : ''}<br>${fmtTs(r.created_at)}</div>
@@ -1250,6 +1256,44 @@ async function cancelReq(id){
 }
 
 // ================= APROVAÇÕES =================
+// Marcador "a revisar" (só gestor; não altera a marcação)
+async function loadRevisoes(){
+  if (!isG()) return;
+  const {data, error} = await sb.from('revisoes_marcacao').select('*, punch:punches(hora)').eq('resolvida', false).order('dia');
+  if (!error) S.revisoes = data || [];
+}
+const revDe = id => S.revisoes.find(r => r.punch_id === id) || null;
+const revNoDia = (uid, k) => S.revisoes.filter(r => r.user_id === uid && r.dia === k);
+async function marcarRevisao(punchId){
+  const p = Object.values(U(SH.uid).punches).flat().find(x => x.id === punchId); if (!p) return;
+  const nota = await dialog(`<h2>Marcar para revisar</h2>
+    <p class="note" style="font-size:14px;margin:0 0 4px">${esc(nameOf(p.user_id))} · ${fmtDate(p.dia)} · ${esc(p.t)}. A marcação não é alterada; fica só o lembrete para você revisar antes de fechar o ponto. O colaborador não vê.</p>
+    <label class="f" for="dlg-t">Anotação (opcional)</label><textarea id="dlg-t" maxlength="300" placeholder="Ex.: conferir o horário de saída com o cliente"></textarea>
+    <div class="btn-row" style="margin-top:16px"><button class="btn" data-r="0">Cancelar</button><button class="btn primary" data-r="1">Marcar</button></div>`,
+    v => v === '1' ? $('dlg-t').value.trim() : null);
+  if (nota === null) return;
+  const {error} = await sb.from('revisoes_marcacao').insert({punch_id:p.id, user_id:p.user_id, dia:p.dia, nota});
+  if (error) return toast(errMsg(error), 5000);
+  await loadRevisoes(); toast('Marcação marcada para revisar.'); if (SH) renderSheet(); render();
+}
+async function resolverRevisao(revId){
+  const {error} = await sb.from('revisoes_marcacao').update({resolvida:true, resolvida_em:new Date().toISOString(), resolvida_por:S.me.id}).eq('id', revId);
+  if (error) return toast(errMsg(error), 5000);
+  await loadRevisoes(); toast('Marcada como revisada.'); if (SH) renderSheet(); render();
+}
+function renderRevisoes(){
+  const el = $('a-rev'); if (!el) return;
+  const lista = S.revisoes.slice().sort((a, b) => a.dia.localeCompare(b.dia));
+  el.innerHTML = lista.length ? lista.map(r => {
+    const hora = r.punch?.hora?.slice(0, 5) || Object.values(U(r.user_id).punches).flat().find(x => x.id === r.punch_id)?.t;
+    return `<div class="card req" style="padding:14px;border-color:var(--warn)">
+      <div class="row-between"><div class="h">${esc(nameOf(r.user_id))}</div><span class="tag" style="margin-left:0">a revisar</span></div>
+      <div class="h" style="margin-top:4px">${fmtDate(r.dia)} (${WD[dateOf(r.dia).getDay()]})${hora ? ' · marcação ' + esc(hora) : ''}</div>
+      ${r.nota ? `<div class="m">${esc(r.nota)}</div>` : ''}<div class="m">Marcado por ${esc(autorOf(r.criado_por))} em ${fmtTs(r.criado_em)}</div>
+      <div class="btn-row" style="margin-top:10px"><button class="btn sm" data-open-u="${r.user_id}" data-open-k="${r.dia}">Ver dia</button><button class="btn sm primary" data-revisado="${r.id}">Revisado</button></div>
+    </div>`;
+  }).join('') : '<div class="card empty">Nenhuma marcação aguardando revisão.</div>';
+}
 async function loadPending(){
   const {data, error} = await sb.from('requests').select('*').eq('status', 'pendente').order('created_at');
   if (!error) S.pending = data || [];
@@ -1261,6 +1305,7 @@ function renderPending(){
     <div class="m">Motivo: ${esc(r.motivo)}</div>
     <div class="btn-row" style="margin-top:10px"><button class="btn sm" data-open-u="${r.user_id}" data-open-k="${r.dia}">Ver dia</button><button class="btn sm danger" data-rej="${r.id}">Rejeitar</button><button class="btn sm primary" data-apr="${r.id}">Aprovar</button></div>
   </div>`).join('') : '<div class="card empty">Nenhuma solicitação pendente. 👍</div>';
+  renderRevisoes();
 }
 async function review(id, ok, btn){
   let resp = null;
@@ -1357,7 +1402,7 @@ async function renderReport(){
   const tot = Rs.reduce((a, r) => ({w:a.w + r.w, b:a.b + r.b + r.ex.lanc, pg:a.pg + r.pg, adj:a.adj + r.adj, ng:a.ng + r.nogps, f:a.f + r.faltas}), {w:0, b:0, pg:0, adj:0, ng:0, f:0});
   $('r-worked').textContent = fmtDur(tot.w); $('r-paga').textContent = fmtDur(tot.pg);
   $('r-saldo').textContent = fmtSaldo(tot.b); $('r-saldo').className = 'v num ' + cls(tot.b);
-  $('r-info').textContent = `${fmtDate(P.from)} a ${fmtDate(P.to)} · ${uids.length > 1 ? uids.length + ' pessoas · ' : ''}${tot.f} falta(s) · ${tot.adj} marcação(ões) ajustada(s) · ${tot.ng} sem GPS. ${Rs.length === 1 ? `Banco: saldo anterior ${fmtSaldo(Rs[0].ex.ant)}, saldo final ${fmtSaldo(Rs[0].ex.fim)}. ` : ''}O Excel inclui o espelho, todas as marcações com coordenadas e o histórico de ajustes.`;
+  $('r-info').textContent = `${fmtDate(P.from)} a ${fmtDate(P.to)} · ${uids.length > 1 ? uids.length + ' pessoas · ' : ''}${tot.f} falta(s) · ${tot.adj} marcação(ões) ajustada(s) · ${tot.ng} sem GPS. ${isG() ? (n => n ? `⚑ Atenção: ${n} marcação(ões) marcada(s) para revisar neste período (veja em Aprovações). ` : '')(S.revisoes.filter(r => uids.includes(r.user_id) && r.dia >= P.from && r.dia <= P.to).length) : ''}${Rs.length === 1 ? `Banco: saldo anterior ${fmtSaldo(Rs[0].ex.ant)}, saldo final ${fmtSaldo(Rs[0].ex.fim)}. ` : ''}O Excel inclui o espelho, todas as marcações com coordenadas e o histórico de ajustes.`;
 }
 async function ensureReport(uid, P){
   await Promise.all([ensureRange(uid, minK(profOf(uid)?.inicio || P.from, P.from), P.to), ensureLanc(uid)]);
@@ -1527,7 +1572,7 @@ async function exportXlsx(btn){
 
     // ---------- Marcações ----------
     {
-      const sh = nova(), H = ['Nome','Data','Hora','Marcação','Origem','Hora original','Local','Latitude','Longitude','Precisão (m)','Mapa'];
+      const sh = nova(), H = ['Nome','Data','Hora','Marcação','Origem','Hora original','Local','Latitude','Longitude','Precisão (m)','Mapa','Revisão'];
       titulo(sh, 'Marcações', H.length, periodo);
       H.forEach((t, c) => put(sh, 2, c, t, CAB)); altura(sh, 2, 20);
       let r = 3;
@@ -1539,10 +1584,12 @@ async function exportXlsx(btn){
         put(sh, r, 7, x.lat ?? '', est({bg})); put(sh, r, 8, x.lng ?? '', est({bg})); put(sh, r, 9, x.precisao != null ? Math.round(x.precisao) : '', est({bg}));
         const m = put(sh, r, 10, x.lat != null ? 'Abrir mapa' : '', est({bg, cor:COR.link, u:x.lat != null}));
         if (x.lat != null) m.l = {Target:`https://www.google.com/maps?q=${x.lat},${x.lng}`};
+        const rv = isG() ? revDe(x.id) : null;
+        put(sh, r, 11, rv ? 'A revisar' + (rv.nota ? ': ' + rv.nota : '') : '', rv ? est({h:'left', b:true, cor:COR.laranja, bg:COR.laranjaBg, wrap:true}) : est({bg}));
         r++;
       })));
       if (r === 3){ put(sh, r, 0, 'Nenhuma marcação no período', est({h:'left'})); merge(sh, r, 0, H.length - 1); }
-      fecha(sh, [26, 11, 7, 10, 34, 12, 28, 11, 11, 11, 12], 'Marcações', 3);
+      fecha(sh, [26, 11, 7, 10, 34, 12, 28, 11, 11, 11, 12, 30], 'Marcações', 3);
     }
 
     // ---------- Ajustes ----------
@@ -1981,6 +2028,7 @@ function bind(){
     const can = t.closest('[data-cancel]'); if (can) return cancelReq(can.dataset.cancel);
     const usr = t.closest('#u-list [data-user]'); if (usr) return openUser(usr.dataset.user);
     const dl = t.closest('[data-del-loc]'); if (dl) return delLocal(dl.dataset.delLoc);
+    const rvd = t.closest('#a-rev [data-revisado]'); if (rvd) return resolverRevisao(rvd.dataset.revisado);
     const dsc = t.closest('[data-descartar]');
     if (dsc){ if (await ask('Descartar marcação?', 'Ela não foi aceita pelo servidor e será apagada deste aparelho. Peça ao gestor para incluir o horário correto.', 'Descartar')){ salvarFila(S.me.id, filaDe(S.me.id).filter(x => x.id_local !== dsc.dataset.descartar)); renderFila(); } return; }
     const dfe = t.closest('[data-del-fer]'); if (dfe) return delFeriado(dfe.dataset.delFer);
@@ -1991,6 +2039,8 @@ function bind(){
       if (a === 'close') return closeSheet();
       if (a === 'submit') return submitAdj(act);
       if (a === 'justificar') return pedirJustificativa(SH.uid, SH.k, false);
+      if (a === 'revisar') return marcarRevisao(act.dataset.id);
+      if (a === 'revisado') return resolverRevisao(act.dataset.id);
       if (a === 'regen'){ $('u-pass').value = randomPass(); return; }
       if (a === 'save-user') return saveUser(act.dataset.id, act);
       if (a === 'create-user') return createUser(act);
@@ -2008,7 +2058,7 @@ function bind(){
   $('hist-who').addEventListener('change', e => { S.target = e.target.value; renderHist(); });
   $('pick-go').addEventListener('click', () => { const v = $('pick-date').value; if (v) openDay(histUid(), v); else toast('Escolha uma data.'); });
   $('t-reload').addEventListener('click', async () => { await Promise.all([loadTeam(), loadPending()]); render(); toast('Atualizado.'); });
-  $('a-reload').addEventListener('click', async () => { await loadPending(); render(); });
+  $('a-reload').addEventListener('click', async () => { await Promise.all([loadPending(), loadRevisoes()]); render(); });
   $('r-mode').addEventListener('click', e => {
     const b = e.target.closest('[data-m]'); if (!b) return;
     S.rMode = b.dataset.m; $('r-mode').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
@@ -2037,7 +2087,7 @@ function bind(){
     try {
       invalidate(S.me.id, todayKey());
       lancFalhou = false;
-      await Promise.all([loadFeriados(), ensureLanc(S.me.id, true), ensureRange(S.me.id, todayKey(), todayKey()), isG() ? loadTeam() : loadMyReqs(), isG() ? loadPending() : null]);
+      await Promise.all([loadFeriados(), loadRevisoes(), ensureLanc(S.me.id, true), ensureRange(S.me.id, todayKey(), todayKey()), isG() ? loadTeam() : loadMyReqs(), isG() ? loadPending() : null]);
       if (S.view === 'historico') invalidate(histUid(), S.month + '-01');
       render();
     } catch (e) {}

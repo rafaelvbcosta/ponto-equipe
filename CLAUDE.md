@@ -17,7 +17,7 @@ Na mesma org do Supabase existe o projeto `buscaqui` (outro app). Não mexa nele
 ## Arquitetura e regras de segurança
 
 - O front usa a chave *publishable*; toda a segurança está em RLS + funções `security definer`.
-- Tabelas só têm políticas de SELECT (exceto `config` e `locais` para gestor). **Nenhuma escrita direta em `punches`, `requests`, `day_status`, `historico`**: tudo passa por RPC.
+- Tabelas só têm políticas de SELECT (exceto `config`, `locais`, `feriados_locais` e `revisoes_marcacao` para gestor). **Nenhuma escrita direta em `punches`, `requests`, `day_status`, `historico`**: tudo passa por RPC.
 - RPCs: `registrar_ponto` (horário do servidor, no `profiles.fuso`; bloqueia repetição em menos de 2 min sem `p_forcar`), `solicitar_ajuste`, `cancelar_solicitacao`, `revisar_solicitacao` (gestor), `gestor_ajuste` (gestor, aplica direto), `gestor_salvar_usuario_v3` (v2 ainda existe), `senha_trocada`, `existe_gestor` (anon), `push_salvar`, `push_remover`, `vapid_publica`, `gestor_lancar_banco`, `gestor_remover_lancamento` e `gestor_periodo_tipo` (gestor; aplica um tipo de dia a um intervalo, até 1 ano, chamando `_aplicar_ajuste` dia a dia), `justificar_extra`, `registrar_ponto_offline` e `agora`.
 - `_aplicar_ajuste` é interna (sem execute para ninguém) e grava em `historico`. Marcações nunca são apagadas: `removido = true`; alteração guarda `hora_original`.
 - Contas são criadas pela Edge Function (`criar`, `senha`). `bootstrap` só funciona enquanto não existe nenhum gestor. Cadastro público do Supabase Auth está **desligado**.
@@ -58,6 +58,12 @@ Na mesma org do Supabase existe o projeto `buscaqui` (outro app). Não mexa nele
 - Banco acumulado = soma diária desde `inicio` + todos os lançamentos até hoje (`extrato()` no front). Banco do mês inclui os lançamentos com data no mês.
 - **Justificativa de hora extra** (`justificativas_extra`, uma por pessoa/dia; RPC `justificar_extra(p_dia, p_motivo, p_user)`: o próprio colaborador ou o gestor por qualquer um; grava `historico` `extra_justificada`). Dia com extra = `calc().extra` (conta e saldo > 0 depois da tolerância, inclusive domingo/feriado). Não é aprovação: a extra conta igual.
   O app pede o motivo ao marcar a saída que fecha o dia com extra, mostra o cartão "Informe o motivo da hora extra" na tela Hoje e abre o pedido ao entrar no app enquanto houver dia pendente (decisão do Rafael: insistir). Relatórios: Observações traz "Motivo da extra: …" ou "EXTRA SEM JUSTIFICATIVA" (destacado no PDF) e o total de dias sem justificativa.
+
+## Marcador "a revisar" (04/12/2026)
+
+- Lembrete do gestor para conferir uma marcação antes de fechar o ponto. **Não altera a marcação** e o colaborador não vê (tabela `revisoes_marcacao`: `punch_id`, `user_id`, `dia`, `nota` até 300, `criado_por`; RLS: só gestor lê, insere e atualiza; no máximo um marcador aberto por marcação, índice único parcial).
+- Gestor marca na ficha do dia ("⚑ Marcar para revisar", anotação opcional) e fecha com "Marcar como revisada" (`resolvida`, `resolvida_em`, `resolvida_por`; nunca apaga).
+- Aparece: na ficha do dia, etiqueta "⚑ a revisar" no Histórico, lista "Marcações para revisar" em Aprovações, aviso no Relatório do período e coluna "Revisão" na aba Marcações do Excel. **O PDF (que vai para assinatura) não mostra.**
 
 ## Relatórios
 
