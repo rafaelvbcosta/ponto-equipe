@@ -319,8 +319,7 @@ details ul{margin:8px 0 0;padding-left:18px;font-size:12.5px;color:var(--muted);
       <div class="btn-row" style="margin-top:12px"><button class="btn primary" id="r-xlsx">Baixar Excel</button><button class="btn primary" id="r-pdf">Baixar PDF</button></div>
       <button class="btn full" style="margin-top:8px" id="r-mail">✉ Enviar PDF por e-mail</button>
       <button class="btn full" style="margin-top:8px" id="r-pdfs" hidden>PDF por pessoa (.zip)</button>
-      <button class="btn full" style="margin-top:8px" id="r-mails" hidden>✉ Enviar PDFs separados por e-mail</button>
-      <div class="note" id="r-pdfs-nota" style="margin-top:4px" hidden>Um PDF para cada pessoa da equipe: todos num .zip para baixar, ou anexados separados no e-mail.</div>
+      <div class="note" id="r-pdfs-nota" style="margin-top:4px" hidden>Um arquivo PDF para cada pessoa da equipe, todos dentro de um .zip.</div>
       <div class="note" style="margin-top:4px">O envio abre o compartilhar do celular com o PDF já anexado: escolha o Gmail, Outlook ou outro app e coloque o destinatário.</div>
       <label class="chk"><input type="checkbox" id="r-sign" checked> Incluir campos de assinatura no PDF</label>
     </div>
@@ -1396,7 +1395,7 @@ async function renderReport(){
     $('r-who').innerHTML = `<option value="todos">Toda a equipe</option>` + S.team.map(p => `<option value="${p.id}">${esc(p.nome)}${p.ativo ? '' : ' (inativo)'}</option>`).join('');
   }
   const equipe = isG() && $('r-who').value === 'todos';
-  $('r-pdfs').hidden = !equipe; $('r-mails').hidden = !equipe; $('r-pdfs-nota').hidden = !equipe;
+  $('r-pdfs').hidden = !equipe; $('r-pdfs-nota').hidden = !equipe;
   $('r-mail').textContent = equipe ? '✉ Enviar PDF da equipe por e-mail' : '✉ Enviar PDF por e-mail';
   const P = reportPeriod();
   if (!P){ $('r-info').textContent = 'Escolha as datas do intervalo.'; return; }
@@ -1750,19 +1749,6 @@ async function enviarPdfEmail(btn){
     const ok = await compartilhar([file], `Relatório de ponto – ${quem} – ${periodoTxt(f.P)}`,
       `Segue em anexo o relatório de ponto (${f.Rs.length > 1 ? 'toda a equipe' : quem}) de ${periodoTxt(f.P)}.`);
     if (!ok){ saveFile(f.nome, f.blob); toast('Este navegador não abre o envio com anexo. O PDF foi baixado: anexe-o ao e-mail.', 6000); }
-  } catch (e){ toast(errMsg(e), 5000); }
-  finally { setBusyBtn(btn, false); }
-}
-async function enviarPdfsSeparados(btn){
-  setBusyBtn(btn, true, 'Gerando…');
-  try {
-    const {P, Rs} = await prepReport();
-    const pdfs = await pdfsPorPessoa(btn, P, Rs);
-    const files = pdfs.map(f => new File([f.dados], f.nome, {type:'application/pdf'}));
-    setBusyBtn(btn, false);
-    const ok = await compartilhar(files, `Relatórios de ponto – ${periodoTxt(P)}`,
-      `Seguem em anexo os relatórios de ponto de ${periodoTxt(P)}, um arquivo por pessoa (${Rs.length}).`);
-    if (!ok){ await salvarZip(P, pdfs); toast('Este navegador não abre o envio com anexos. Os PDFs foram baixados num .zip: anexe-o ao e-mail.', 6000); }
   } catch (e){ toast(errMsg(e), 5000); }
   finally { setBusyBtn(btn, false); }
 }
@@ -2130,7 +2116,6 @@ function bind(){
   $('r-pdf').addEventListener('click', e => exportPdf(e.currentTarget));
   $('r-pdfs').addEventListener('click', e => exportPdfPorPessoa(e.currentTarget));
   $('r-mail').addEventListener('click', e => enviarPdfEmail(e.currentTarget));
-  $('r-mails').addEventListener('click', e => enviarPdfsSeparados(e.currentTarget));
   $('u-new').addEventListener('click', () => openUser(null));
   $('loc-add').addEventListener('click', e => addLocal(e.currentTarget));
   $('loc-here').addEventListener('click', async e => {
