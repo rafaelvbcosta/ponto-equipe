@@ -59,6 +59,7 @@ h3{font-size:14px;margin:14px 0 8px;font-weight:800}
 .timeline .lbl{color:var(--muted);font-weight:700;font-size:14px}
 .timeline .loc{display:block;font-size:12px;color:var(--muted);font-weight:600;margin-top:2px}
 .timeline .t{font-weight:800;font-size:18px}
+.revbtn{display:inline-block;margin-top:6px;padding:4px 11px;border:1px solid var(--warn);border-radius:999px;background:transparent;color:var(--warn);font:inherit;font-size:12.5px;font-weight:700;cursor:pointer;opacity:.9}.revbtn:hover,.revbtn:active{background:var(--warn-soft);opacity:1}
 .tag{display:inline-block;font-size:10px;font-weight:800;padding:2px 7px;border-radius:999px;background:var(--warn-soft);color:var(--warn);margin-left:6px;vertical-align:middle;text-transform:uppercase;letter-spacing:.03em}
 .tag.type{background:var(--brand-soft);color:var(--brand)}
 .tag.info{background:var(--info-soft);color:var(--info)}
@@ -1200,7 +1201,7 @@ function renderSheet(){
       <span class="loc">${p.lat != null ? `<a href="${mapUrl(p)}" target="_blank" rel="noopener">${esc(localOf(p))}</a> · ±${Math.round(p.precisao || 0)} m` : esc(localOf(p))}</span>
       ${G && !p.pendente ? (() => { const rv = revDe(p.id); return rv
         ? `<span class="loc" style="color:var(--warn);font-weight:800">⚑ A revisar${rv.nota ? ': ' + esc(rv.nota) : ''}</span><button class="link" data-act="revisado" data-id="${rv.id}" style="padding:2px 0">Marcar como revisada</button>`
-        : `<button class="link" data-act="revisar" data-id="${p.id}" style="padding:2px 0;color:var(--muted);font-size:12.5px">⚑ Marcar para revisar</button>`; })() : ''}</span>
+        : `<button class="revbtn" data-act="revisar" data-id="${p.id}">⚑ Marcar para revisar</button>`; })() : ''}</span>
       <span class="t num">${p.t}</span></li>`).join('') : '<li class="empty" style="justify-content:center">Sem marcações neste dia.</li>'}</ul>
     ${reqs.length ? `<h3>Solicitações</h3>${reqs.map(r => `<div class="req"><div class="h">${esc(reqText(r))} ${ST_TAG[r.status] || ''}</div>
       <div class="m">Motivo: ${esc(r.motivo)}${r.resposta ? `<br>Resposta: ${esc(r.resposta)}` : ''}<br>${fmtTs(r.created_at)}</div>
